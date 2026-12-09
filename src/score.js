@@ -96,3 +96,51 @@ export function memo(c, s, peers = [], extra = {}) {
   lines.push(`Verdict: ${s.verdict}.`);
   return lines;
 }
+
+// 7d sparkline behaviour stats: how often it rises, worst/best hour, drift.
+export function sparkStats(spark = []) {
+  const p = spark.filter(x => x > 0); if (p.length < 3) return null;
+  const r = []; for (let i = 1; i < p.length; i++) r.push((p[i] / p[i - 1] - 1) * 100);
+  return { points: p.length, change7dPct: (p.at(-1) / p[0] - 1) * 100,
+    upSharePct: r.filter(x => x > 0).length / r.length * 100,
+    bestHourPct: Math.max(...r), worstHourPct: Math.min(...r),
+    rangePct: (Math.max(...p) / Math.min(...p) - 1) * 100 };
+}
+// Holder concentration from Solana RPC getTokenLargestAccounts + supply.
+// Top accounts include LP/vaults, so wording stays "largest accounts".
+export function holderFlags(h) {
+  if (!h || h.top10Pct == null) return [];
+  const f = [];
+  if (h.top1Pct > 25) f.push(['high', `Largest account holds ${h.top1Pct.toFixed(1)}% of supply — single-wallet dump risk (verify it is an LP/vault, not a person).`]);
+  else if (h.top1Pct > 10) f.push(['medium', `Largest account holds ${h.top1Pct.toFixed(1)}% of supply — check whether it is an LP/vault.`]);
+  if (h.top10Pct > 60) f.push(['high', `Top 10 accounts hold ${h.top10Pct.toFixed(1)}% of supply — extreme concentration.`]);
+  else if (h.top10Pct > 40) f.push(['medium', `Top 10 accounts hold ${h.top10Pct.toFixed(1)}% of supply — concentrated.`]);
+  else f.push(['low', `Top 10 accounts hold ${h.top10Pct.toFixed(1)}% of supply — reasonably distributed.`]);
+  return f;
+}
+// Head-to-head: winner per dimension + overall, for /api/compare.
+export function compareCoins(a, b) {
+  const sa = scoreCoin(a), sb = scoreCoin(b);
+  const dims = Object.keys(WEIGHTS).map(k => ({ dim: k,
+    a: Math.round(sa.parts[k].score), b: Math.round(sb.parts[k].score),
+    winner: sa.parts[k].score === sb.parts[k].score ? 'tie' : sa.parts[k].score > sb.parts[k].score ? a.symbol : b.symbol }));
+  return { a: { id: a.id, name: a.name, symbol: a.symbol, score: sa.total, grade: sa.grade, verdict: sa.verdict, flags: sa.flags },
+           b: { id: b.id, name: b.name, symbol: b.symbol, score: sb.total, grade: sb.grade, verdict: sb.verdict, flags: sb.flags },
+           dims, winner: sa.total === sb.total ? 'tie' : sa.total > sb.total ? a.symbol : b.symbol,
+           margin: Math.abs(Math.round((sa.total - sb.total) * 10) / 10) };
+}
+export function markdownReport(c, s, extra = {}) {
+  const L = [`# Due diligence: ${c.name} (${c.symbol.toUpperCase()})`, '',
+    `**Score ${s.total}/100 · grade ${s.grade} · data confidence ${s.confidence}%**`,
+    extra.percentile != null ? `Better than ${extra.percentile}% of scored Solana-ecosystem peers (median ${extra.peerMedianScore}).` : '',
+    `Verdict: ${s.verdict}.`, '', '## Score breakdown', '',
+    '| Dimension | Score | Weight | Figure |', '|---|---|---|---|',
+    ...Object.entries(s.parts).map(([k, v]) => `| ${k} | ${v.score.toFixed(0)} | ${Math.round(v.weight * 100)}% | ${v.figure} |`),
+    '', '## Red flags', '', ...s.flags.map(f => `- **${f[0].toUpperCase()}** ${f[1]}`)];
+  if (extra.onchainFlags?.length) L.push('', '## Onchain (Solana RPC + GeckoTerminal)', '',
+    ...extra.onchainFlags.map(f => `- **${f[0].toUpperCase()}** ${f[1]}`));
+  if (extra.holders) L.push('', `Largest account ${extra.holders.top1Pct?.toFixed(1)}% of supply · top 10 ${extra.holders.top10Pct?.toFixed(1)}% (Solana RPC getTokenLargestAccounts).`);
+  L.push('', '## Sources', '', ...(extra.sources || []).map(x => `- ${x}`),
+    '', '_First screen only, not financial advice._');
+  return L.filter(x => x !== '').join('\n') + '\n';
+}
