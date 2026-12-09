@@ -27,7 +27,7 @@ Built new for the Superteam × CoinGecko **Long Tail** hackathon
 ```bash
 cp .env.example .env   # optional: add CoinGecko key (server loads .env itself)
 npm start              # http://localhost:8787
-npm test               # 16 unit tests, no network
+npm test               # 27 unit tests, no network
 ```
 
 Zero dependencies, Node ≥ 20. Works **keyless** on the CoinGecko public API
@@ -79,6 +79,33 @@ the UI always says which. Deep links work: `/#bonk` opens BONK's report.
 14. **Score history** — the UI remembers your last score per token and
     shows ▲/▼ delta since last check; deep links `#pools` `#screen`
     `#trending` `#watch` open those views directly.
+15. **Evidence packet + zero-hallucination brief** (`src/evidence.js`) —
+    every diligence/mint response carries an `evidence` packet: each
+    metric pre-formatted once as `display_value` with its source
+    (provider, endpoint, fetch time, raw excerpt) and a content-hash
+    `packet_id`. The `brief` cites metrics as `[cite:metric_id]`; a
+    deterministic verifier rejects any uncited, re-rounded, or invented
+    number (structural tokens like 24h, 5m, Token-2022, x402, Top 10 and
+    list numbering are allowlisted) and falls back to a template brief
+    built only from the packet. `constrainedPrompt(packet)` gives an LLM
+    the same contract, so generated text can be checked before display.
+16. **Token-2022 authority audit** (`src/solana-audit.js`) — mint parse
+    now distinguishes SPL vs Token-2022 and reads extensions: transfer
+    fee (bps, flagged >1%), permanent delegate, default-frozen accounts.
+17. **DEX liquidity router** (`src/coingecko.js`, `GET /api/liquidity`) —
+    CoinGecko `liquidity_events` supports only PumpSwap + Meteora DAMM v2
+    on Solana (other DEXes 400), so the client routes unsupported DEXes
+    to anomalous-trade sampling (`include_anomalous`) and degrades on
+    error instead of failing. Unfetched counts are `null`, never zeros.
+    The client also wraps Analyst endpoints with per-call TTL caching
+    (wallet PnL 5 min, balances 45s, megafilter/RWA/top-traders) and
+    explicit `networks=solana` on wallet calls.
+18. **Live pool stream** (`src/ws-multiplexer.js`, `GET /api/stream`) —
+    one upstream CoinGecko WebSocket (ActionCable-style subscribe +
+    `set_pools`) carries OnchainTrade + OnchainPoolStats for every
+    viewer; pools are refcounted and fanned out locally over SSE.
+    Needs an Analyst/Basic+ key and Node ≥22; without a key the endpoint
+    reports unavailable and the rest of the app is unaffected.
 
 ## Agent interfaces (CLI + MCP)
 
@@ -124,6 +151,16 @@ Zero dependencies, so any Node ≥20 host works: `Dockerfile`,
   `GET /networks/solana/tokens/{mint}` — DEX reserve, pool count, FDV,
   24h DEX volume, CoinGecko id cross-match; DEX-vs-CoinGecko price gap.
 - GeckoTerminal `GET /networks/solana/new_pools` — fresh-pool scout.
+- Analyst (pro key, `src/coingecko.js`): `GET /onchain/pools/megafilter`
+  (incl. `quote_token_preset=rwa_stock`, holder-concentration filters),
+  `GET /rwas/markets`, `GET /onchain/networks/solana/tokens/{mint}/top_traders`,
+  `GET /onchain/wallets/{address}/pnl|balances?networks=solana`,
+  `GET /onchain/networks/solana/pools/{pool}/trades?include_anomalous=true`,
+  `GET /onchain/networks/solana/pools/{pool}/liquidity_events`
+  (PumpSwap/Meteora DAMM v2 only — routed, see above), and the
+  `wss://stream.coingecko.com/v1` OnchainTrade/OnchainPoolStats channels
+  behind `/api/stream`. Without a pro key these report unavailable;
+  the keyless paths above keep working.
 - Key handling: server-side only, from `COINGECKO_API_KEY` env or `.env`.
   `COINGECKO_KEY_TYPE=pro` uses `pro-api.coingecko.com` +
   `x-cg-pro-api-key` (hackathon Analyst key); `demo` uses
@@ -162,7 +199,7 @@ Missing inputs score neutral (50) and lower the reported
 
 | Endpoint | Returns |
 |---|---|
-| `GET /api/diligence?id=bonk` | coin, score breakdown, flags, onchain check, peer percentile, memo, sources |
+| `GET /api/diligence?id=bonk` | coin, score breakdown, flags, onchain check, peer percentile, memo, sources, evidence packet, verified brief |
 | `GET /api/screen?ids=solana,bonk,…` | ranked basket screen with top flag per token |
 | `GET /api/search?q=bonk` or `?q=<mint>` | listing matches, or mint onchain report |
 | `GET /api/compare?ids=bonk,solana` | head-to-head winner per dimension |
@@ -170,6 +207,9 @@ Missing inputs score neutral (50) and lower the reported
 | `GET /api/newpools` | fresh Solana pools, depth-ranked, trap flags |
 | `GET /api/screen?format=csv` | ranked screen as CSV download |
 | `GET /api/wallet?address=…` | read-only SOL balance |
+| `GET /api/liquidity?pool=…&dex=raydium` | DEX-routed liquidity audit + evidence (Analyst) |
+| `GET /api/stream?pool=…` | SSE live pool events via single upstream WS (Analyst key) |
+| `GET /api/stream/status` | multiplexer status (never the key) |
 | `GET /api/health` | key type configured (never the key) |
 
 ## Roadmap
