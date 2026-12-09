@@ -39,3 +39,24 @@ test('missing data lowers confidence, stays in range', () => {
   const s = scoreCoin({ name: 'Y', symbol: 'y', market_cap: 5e6, total_volume: 1e5 });
   assert(s.confidence < 50); assert(s.total >= 0 && s.total <= 100);
 });
+import { sparkStats, holderFlags, compareCoins, markdownReport } from '../src/score.js';
+test('sparkStats behaviour', () => {
+  const st = sparkStats([100, 110, 99, 132]);
+  assert(Math.abs(st.change7dPct - 32) < 1e-9); assert(st.worstHourPct < -9);
+  assert.equal(sparkStats([1, 2]), null);
+});
+test('holder concentration flags', () => {
+  assert(holderFlags({ top1Pct: 40, top10Pct: 80 }).every(f => f[0] === 'high'));
+  assert(holderFlags({ top1Pct: 2, top10Pct: 15 }).every(f => f[0] === 'low'));
+  assert.deepEqual(holderFlags(null), []);
+});
+test('compareCoins picks winner + dims', () => {
+  const [a, b] = demo.coins; const r = compareCoins(a, b);
+  assert.equal(r.dims.length, 7); assert(r.margin >= 0);
+  assert(['tie', a.symbol, b.symbol].includes(r.winner));
+});
+test('markdownReport is complete', () => {
+  const c = demo.coins[0], md = markdownReport(c, scoreCoin(c), { sources: ['CoinGecko API'] });
+  assert(md.includes('# Due diligence')); assert(md.includes('| liquidity |'));
+  assert(md.includes('not financial advice'));
+});
