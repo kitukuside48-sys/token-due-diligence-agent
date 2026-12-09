@@ -5,9 +5,58 @@ const fmtPrice = n => n == null ? '—' : '$' + (n >= 0.01 ? n.toLocaleString('e
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const presets = [['solana', 'SOL'], ['bonk', 'BONK'], ['jupiter-exchange-solana', 'JUP'], ['raydium', 'RAY'], ['pyth-network', 'PYTH'], ['dogwifcoin', 'WIF']];
 $('#chips').innerHTML = presets.map(p => `<button data-id="${p[0]}">${p[1]}</button>`).join('')
-  + '<button id="screen">⚖ Screen Solana majors</button>';
+  + '<button id="screen">⚖ Screen Solana majors</button><button id="trending">🔥 Trending on CoinGecko</button>'
+  + '<button id="watch">★ Watchlist</button>';
 document.querySelectorAll('#chips button[data-id]').forEach(b => b.onclick = () => run(b.dataset.id));
 $('#screen').onclick = screen;
+$('#trending').onclick = trending;
+$('#watch').onclick = watchlist;
+const watchIds = () => JSON.parse(localStorage.getItem('watch') || '["solana","bonk"]');
+async function trending() {
+  $('#status').textContent = 'Agent scanning CoinGecko trending + global market…'; $('#results').innerHTML = '';
+  const d = await (await fetch('/api/trending')).json().catch(() => ({}));
+  if (!d.coins?.length) { $('#status').textContent = d.error || 'Trending unavailable (rate limit?)'; return; }
+  const g = d.global;
+  $('#status').textContent = g ? `Global mcap ${fmt(g.totalMarketCapUsd)} (${g.mcapChange24hPct?.toFixed(2)}% 24h) · BTC dominance ${g.btcDominancePct?.toFixed(1)}%` : '';
+  $('#out').innerHTML = `<section class="card"><h3>🔥 Trending searches on CoinGecko — click to run diligence</h3>
+  <table><tr><th>#</th><th>Token</th><th>Rank</th></tr>
+  ${d.coins.map((c, i) => `<tr class="clickable" data-id="${esc(c.id)}"><td>${i + 1}</td>
+    <td>${esc(c.name)} (${esc(c.symbol.toUpperCase())})</td><td>#${c.rank ?? '—'}</td></tr>`).join('')}
+  </table><p class="muted">Source: CoinGecko /search/trending + /global. Trending = attention, not quality — diligence decides.</p></section>`;
+  document.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = () => run(tr.dataset.id));
+}
+async function watchlist() {
+  const ids = watchIds();
+  if (!ids.length) { $('#status').textContent = 'Watchlist empty — star a token from its report.'; return; }
+  $('#status').textContent = 'Screening your watchlist…';
+  const d = await (await fetch('/api/screen?ids=' + ids.join(','))).json().catch(() => ({}));
+  if (!d.rows) { $('#status').textContent = d.error || 'Watchlist screen failed.'; return; }
+  $('#status').textContent = d.live ? 'Live CoinGecko data' : '⚠ ' + (d.note || 'demo snapshot');
+  $('#out').innerHTML = `<section class="card"><h3>★ Watchlist — ranked (click a row for full report)</h3>
+  <table><tr><th>#</th><th>Token</th><th>Score</th><th>Grade</th><th>Market cap</th><th>Top flag</th></tr>
+  ${d.rows.map((r, i) => `<tr class="clickable" data-id="${esc(r.id)}"><td>${i + 1}</td>
+    <td>${esc(r.name)} (${esc(r.symbol.toUpperCase())})</td><td><b>${r.score}</b></td>
+    <td><span class="grade ${r.grade}" style="font-size:15px;margin:0">${r.grade}</span></td>
+    <td>${fmt(r.market_cap)}</td><td class="muted">${esc(r.topFlag)}</td></tr>`).join('')}
+  </table></section>`;
+  document.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = () => run(tr.dataset.id));
+}
+async function compare(a, b) {
+  $('#status').textContent = `Head-to-head ${a} vs ${b}…`;
+  const d = await (await fetch(`/api/compare?ids=${a},${b}`)).json().catch(() => ({}));
+  if (d.error) { $('#status').textContent = d.error; return; }
+  $('#status').textContent = d.live ? 'Live CoinGecko data' : '⚠ ' + (d.note || 'demo snapshot');
+  const side = x => `<div><h3>${esc(x.name)} (${esc(x.symbol.toUpperCase())})</h3>
+    <div class="big">${x.score}<span class="grade ${x.grade}">${x.grade}</span></div>
+    <p class="muted">${esc(x.verdict)}</p>${x.flags.map(f => `<div class="flag ${f[0]}"><b>${f[0].toUpperCase()}</b> ${esc(f[1])}</div>`).join('')}</div>`;
+  $('#out').innerHTML = `<section class="card"><h3>🥊 Head-to-head — winner: ${esc(d.winner.toUpperCase())} by ${d.margin} pts</h3>
+  <div class="grid">${side(d.a)}${side(d.b)}</div>
+  <table><tr><th>Dimension</th><th>${esc(d.a.symbol.toUpperCase())}</th><th>${esc(d.b.symbol.toUpperCase())}</th><th>Winner</th></tr>
+  ${d.dims.map(x => `<tr><td>${x.dim}</td><td>${x.a}</td><td>${x.b}</td><td><b>${esc(x.winner.toUpperCase())}</b></td></tr>`).join('')}
+  </table><div class="actions"><button class="ghost" id="backA">Full report: ${esc(d.a.symbol.toUpperCase())}</button>
+  <button class="ghost" id="backB">Full report: ${esc(d.b.symbol.toUpperCase())}</button></div></section>`;
+  $('#backA').onclick = () => run(d.a.id); $('#backB').onclick = () => run(d.b.id);
+}
 let lastReport = null;
 
 $('#wallet').onclick = async () => {
@@ -50,9 +99,11 @@ function onchainCard(address, d) {
   <p>Decimals <b>${m?.decimals ?? '—'}</b></p></div>
   <div class="kv"><p>DEX reserve <b>${fmt(x?.reserveUsd)}</b></p>
   <p>DEX 24h volume <b>${fmt(x?.volume24hUsd)}</b></p>
-  <p>Top pools <b>${x?.poolCount ?? '—'}</b> · FDV <b>${fmt(x?.fdvUsd)}</b></p></div></div>
+  <p>Top pools <b>${x?.poolCount ?? '—'}</b> · FDV <b>${fmt(x?.fdvUsd)}</b></p>
+  <p>Largest account <b>${d.holders ? d.holders.top1Pct.toFixed(1) + '% of supply' : '—'}</b></p>
+  <p>Top 10 accounts <b>${d.holders ? d.holders.top10Pct.toFixed(1) + '% of supply' : '—'}</b></p></div></div>
   ${(d.flags || []).map(f => `<div class="flag ${f[0]}"><b>${f[0].toUpperCase()}</b> ${esc(f[1])}</div>`).join('')}
-  <p class="muted">Sources: Solana RPC getAccountInfo · GeckoTerminal API (CoinGecko onchain)</p></section>`;
+  <p class="muted">Sources: Solana RPC getAccountInfo + getTokenLargestAccounts · GeckoTerminal API (CoinGecko onchain)</p></section>`;
 }
 async function screen() {
   $('#status').textContent = 'Agent screening Solana majors on CoinGecko…'; $('#results').innerHTML = '';
@@ -82,7 +133,8 @@ async function run(id, target = '#out') {
   <p class="muted">Rank #${c.market_cap_rank ?? '—'} · ${fmtPrice(c.current_price)} · 24h ${c.price_change_percentage_24h?.toFixed(2) ?? '—'}%</p></div>
   <div><canvas id="spark"></canvas><p class="muted">7-day price (CoinGecko sparkline)</p></div>
   <div class="kv"><p>Market cap <b>${fmt(c.market_cap)}</b></p><p>FDV <b>${fmt(c.fully_diluted_valuation)}</b></p>
-  <p>24h volume <b>${fmt(c.total_volume)}</b></p><p>ATH ${fmtPrice(c.ath)} (${c.ath_change_percentage?.toFixed(1) ?? '—'}%)</p></div></div></section>
+  <p>24h volume <b>${fmt(c.total_volume)}</b></p><p>ATH ${fmtPrice(c.ath)} (${c.ath_change_percentage?.toFixed(1) ?? '—'}%)</p>
+  ${d.stats ? `<p>7d behaviour <b>${d.stats.change7dPct >= 0 ? '+' : ''}${d.stats.change7dPct.toFixed(1)}%</b> · up ${d.stats.upSharePct.toFixed(0)}% of hours · worst hour ${d.stats.worstHourPct.toFixed(1)}% · range ${d.stats.rangePct.toFixed(0)}%</p>` : ''}</div></div></section>
   <section class="card"><h3>Score breakdown — figure behind every point</h3><div class="grid">
   ${Object.entries(s.parts).map(([k, v]) => `<div><b>${k}</b> ${v.score.toFixed(0)}/100 <span class="muted">× ${Math.round(v.weight * 100)}%</span>
     <div class="bar"><i style="width:${v.score}%"></i></div><p class="muted">${esc(v.figure)}</p></div>`).join('')}
@@ -92,7 +144,10 @@ async function run(id, target = '#out') {
   <section class="card"><h3>Agent memo</h3>${d.memo.map(m => `<p>${esc(m)}</p>`).join('')}
   <p class="muted">Sources: ${d.sources.map(x => x.startsWith('http') ? `<a href="${esc(x)}">${esc(x)}</a>` : esc(x)).join(' · ')}</p>
   <div class="actions"><button class="ghost" id="copy">Copy memo</button>
-  <button class="ghost" id="dl">Download JSON report</button></div></section>
+  <button class="ghost" id="dl">Download JSON report</button>
+  <button class="ghost" id="md">Download Markdown report</button>
+  <button class="ghost" id="star">${watchIds().includes(c.id) ? '★ Watching' : '☆ Add to watchlist'}</button>
+  ${c.id !== 'solana' ? '<button class="ghost" id="vs">🥊 Compare vs SOL</button>' : ''}</div></section>
   <section class="card"><h3>Solana-ecosystem comparables (CoinGecko category, scored)</h3>
   <table><tr><th>Token</th><th>Score</th><th>Market cap</th><th>Volume/MCap</th></tr>
   ${d.peers.map(p => `<tr class="clickable" data-id="${esc(p.id)}"><td>${esc(p.name)} (${esc(p.symbol.toUpperCase())})</td>
@@ -106,6 +161,15 @@ async function run(id, target = '#out') {
     a.href = URL.createObjectURL(new Blob([JSON.stringify(lastReport, null, 2)], { type: 'application/json' }));
     a.download = `diligence-${c.id}.json`; a.click(); URL.revokeObjectURL(a.href);
   };
+  $('#md').onclick = () => { const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([d.markdown || ''], { type: 'text/markdown' }));
+    a.download = `diligence-${c.id}.md`; a.click(); URL.revokeObjectURL(a.href); };
+  $('#star').onclick = () => { const w = watchIds();
+    const i = w.indexOf(c.id); i >= 0 ? w.splice(i, 1) : w.push(c.id);
+    localStorage.setItem('watch', JSON.stringify(w.slice(0, 20)));
+    $('#star').textContent = w.includes(c.id) ? '★ Watching' : '☆ Add to watchlist'; };
+  const vs = $('#vs'); if (vs) vs.onclick = () => compare(c.id, 'solana');
+  history.replaceState(null, '', '#' + c.id);
   draw(c.sparkline_in_7d?.price || []);
 }
 function draw(p) {
