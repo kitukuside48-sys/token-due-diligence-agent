@@ -16,3 +16,10 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:#1b2447}
 footer{padding:20px 5vw;color:#8fa0c8}a{color:#14f195}
 canvas{width:100%;height:120px}.actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .kv p{margin:6px 0}code{word-break:break-all;color:#cfe0ff}
+body{background:radial-gradient(900px 500px at 15% -10%,#2a1a5e 0,transparent 60%),radial-gradient(800px 450px at 90% -10%,#06382a 0,transparent 55%),#0b1020;min-height:100vh}
+.card{box-shadow:0 10px 30px rgba(0,0,0,.35);backdrop-filter:blur(4px)}
+button{transition:transform .08s,filter .15s}button:hover{filter:brightness(1.12)}button:active{transform:scale(.98)}
+.chips button{border:1px solid #2c3a6e}
+.big{background:linear-gradient(90deg,#c9a7ff,#14f195);-webkit-background-clip:text;background-clip:text;color:transparent}
+.big .grade{-webkit-text-fill-color:initial}
+@media(max-width:640px){h1{font-size:23px}.big{font-size:40px}header,.search,.chips,main,footer{padding-left:4vw;padding-right:4vw}}
