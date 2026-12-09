@@ -74,6 +74,12 @@ export function onchainFlags({ mintInfo, dex } = {}) {
     else flags.push(['low', 'Mint authority renounced — supply cannot be inflated.']);
     if (mintInfo.freezeAuthority) flags.push(['medium', 'Freeze authority still active — token accounts can be frozen.']);
     else flags.push(['low', 'Freeze authority renounced — accounts cannot be frozen.']);
+    if (mintInfo.transferFeeBps > 100) flags.push(['high', `Token-2022 transfer fee ${(mintInfo.transferFeeBps / 100).toFixed(2)}% — every transfer is taxed.`]);
+    else if (mintInfo.transferFeeBps > 0) flags.push(['medium', `Token-2022 transfer fee ${(mintInfo.transferFeeBps / 100).toFixed(2)}% on transfers.`]);
+    if (mintInfo.authorityAudit?.flags?.includes('PERMANENT_DELEGATE'))
+      flags.push(['high', 'Token-2022 permanent delegate set — a delegate can move tokens from any account.']);
+    if (mintInfo.authorityAudit?.flags?.includes('DEFAULT_ACCOUNT_FROZEN'))
+      flags.push(['medium', 'Token-2022 default account state is frozen — new accounts start frozen.']);
   }
   if (dex?.reserveUsd != null) {
     if (dex.reserveUsd < 50_000) flags.push(['high', `DEX reserve only $${Math.round(dex.reserveUsd).toLocaleString()} — a small sell can crash the price.`]);
