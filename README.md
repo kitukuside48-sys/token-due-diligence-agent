@@ -20,13 +20,14 @@ Built new for the Superteam × CoinGecko **Long Tail** hackathon
 ![BONK diligence with onchain check](screenshots/2-bonk.png)
 ![Solana diligence](screenshots/1-solana.png)
 ![Jupiter diligence](screenshots/3-jupiter-exchange-solana.png)
+![New-pool scout](screenshots/4-newpools.png)
 
 ## Run it
 
 ```bash
 cp .env.example .env   # optional: add CoinGecko key (server loads .env itself)
 npm start              # http://localhost:8787
-npm test               # 11 unit tests, no network
+npm test               # 16 unit tests, no network
 ```
 
 Zero dependencies, Node ≥ 20. Works **keyless** on the CoinGecko public API
@@ -65,8 +66,45 @@ the UI always says which. Deep links work: `/#bonk` opens BONK's report.
    ranked in one call.
 10. **7d behaviour stats** — change, % of up-hours, best/worst hour,
     range, from the CoinGecko sparkline.
-11. **Export** — copy the memo, download the full JSON report, or a
-    Markdown report with breakdown table, flags and sources for audit.
+11. **Export** — copy the memo, download the full JSON report, a
+    Markdown report with breakdown table, flags and sources for audit,
+    or the screen as CSV (`/api/screen?format=csv`).
+12. **New-pool scout** — fresh Solana DEX pools from GeckoTerminal
+    (`/api/newpools`, `#pools`), depth-ranked, with trap flags: reserve
+    under $5k, FDV resting on <1% reserve, >10× reserve daily churn.
+    Clicking a pool runs the full mint onchain check.
+13. **Price sanity** — GeckoTerminal DEX price vs CoinGecko market
+    price; >3% deviation flagged, >10% high. Plus reserve-as-%-of-FDV
+    depth flags and near-ATL / 24h-range flags.
+14. **Score history** — the UI remembers your last score per token and
+    shows ▲/▼ delta since last check; deep links `#pools` `#screen`
+    `#trending` `#watch` open those views directly.
+
+## Agent interfaces (CLI + MCP)
+
+The same brain runs headless and as a tool for other AI agents:
+
+```bash
+node agent.js bonk                       # one-token memo
+node agent.js screen solana,bonk,dogwifcoin  # ranked basket
+node agent.js newpools                   # scout fresh pools
+node agent.js watch solana,bonk --interval 300 --rounds 12
+#   ^ re-scores on an interval; prints ALERT only when a score moves
+#     >=5 points or a new red flag appears (state in .agent-state.json)
+npm start && node mcp.js                 # MCP server over stdio
+```
+
+`mcp.js` is a zero-dependency Model Context Protocol server exposing
+`token_diligence`, `screen_tokens`, `compare_tokens`,
+`new_solana_pools` and `mint_check` to MCP clients (Claude Code,
+Cursor, …). Point the client at `node /path/to/mcp.js`; it calls the
+local API (`AGENT_URL` overrides `http://localhost:8787`).
+
+## Deploy
+
+Zero dependencies, so any Node ≥20 host works: `Dockerfile`,
+`render.yaml` (Render blueprint) and `Procfile` are included. Set
+`COINGECKO_API_KEY` / `COINGECKO_KEY_TYPE=pro` in the host env.
 
 ## How CoinGecko API is used
 
@@ -84,7 +122,8 @@ the UI always says which. Deep links work: `/#bonk` opens BONK's report.
   market-cap / BTC-dominance context.
 - GeckoTerminal (CoinGecko's onchain API)
   `GET /networks/solana/tokens/{mint}` — DEX reserve, pool count, FDV,
-  24h DEX volume, CoinGecko id cross-match.
+  24h DEX volume, CoinGecko id cross-match; DEX-vs-CoinGecko price gap.
+- GeckoTerminal `GET /networks/solana/new_pools` — fresh-pool scout.
 - Key handling: server-side only, from `COINGECKO_API_KEY` env or `.env`.
   `COINGECKO_KEY_TYPE=pro` uses `pro-api.coingecko.com` +
   `x-cg-pro-api-key` (hackathon Analyst key); `demo` uses
@@ -128,10 +167,12 @@ Missing inputs score neutral (50) and lower the reported
 | `GET /api/search?q=bonk` or `?q=<mint>` | listing matches, or mint onchain report |
 | `GET /api/compare?ids=bonk,solana` | head-to-head winner per dimension |
 | `GET /api/trending` | CoinGecko trending + global market context |
+| `GET /api/newpools` | fresh Solana pools, depth-ranked, trap flags |
+| `GET /api/screen?format=csv` | ranked screen as CSV download |
 | `GET /api/wallet?address=…` | read-only SOL balance |
 | `GET /api/health` | key type configured (never the key) |
 
 ## Roadmap
 
-Telegram alerts on authority/liquidity changes, scheduled watchlist
-re-scoring with score-delta history, LP-lock checks.
+Telegram delivery for watch-mode alerts, LP-lock checks, Squads
+treasury policy checks.

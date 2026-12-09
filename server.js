@@ -3,7 +3,7 @@
 // GeckoTerminal onchain API (CoinGecko's DEX data), Solana mainnet RPC.
 // The API key is read server-side only and never sent to the browser.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
-import { scoreCoin, memo, onchainFlags, percentile, median, sparkStats, holderFlags, compareCoins, markdownReport } from './src/score.js';
+import { scoreCoin, memo, onchainFlags, percentile, median, sparkStats, holderFlags, compareCoins, markdownReport, priceGapFlag, poolRisk, csvScreen } from './src/score.js';
 
 // --- .env loader (no dependency): real env vars win over .env values ---
 try {
@@ -107,7 +107,7 @@ http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   try {
     if (u.pathname === '/api/health')
-      return send(res, 200, { ok: true, coingeckoKey: KEY ? TYPE : 'keyless', rpc: RPC });
+      return send(res, 200, { ok: true, version: '0.3.0', coingeckoKey: KEY ? TYPE : 'keyless', rpc: RPC, endpoints: ['/api/diligence','/api/screen','/api/search','/api/compare','/api/trending','/api/newpools','/api/wallet'] });
     if (u.pathname === '/api/search') {
       const q = (u.searchParams.get('q') || '').trim();
       if (!q) return send(res, 400, { error: 'empty query' });
@@ -116,7 +116,8 @@ http.createServer(async (req, res) => {
           mintAccount(q), dexInfo(q), holders(q),
           cg(`/coins/solana/contract/${q}`).catch(() => null)]);
         const id = coin?.id || dex?.coingeckoId || null;
-        const flags = [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold)];
+        const gap = priceGapFlag(coin?.market_data?.current_price?.usd, dex);
+        const flags = [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold), ...(gap ? [gap] : [])];
         return send(res, 200, { kind: 'mint', address: q, mintInfo, dex, holders: hold, flags,
           coingecko: id ? { id, name: coin?.name || dex?.name, symbol: coin?.symbol || dex?.symbol } : null,
           note: id ? 'Matched on CoinGecko; full diligence below.'
@@ -141,7 +142,7 @@ http.createServer(async (req, res) => {
       if (mint) {
         const [mintInfo, dex, hold] = await Promise.all([mintAccount(mint), dexInfo(mint), holders(mint)]);
         onchain = { mint, mintInfo, dex, holders: hold,
-          flags: [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold)] };
+          flags: [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold), ...(priceGapFlag(c.current_price, dex) ? [priceGapFlag(c.current_price, dex)] : [])] };
       }
       const sources = [`https://www.coingecko.com/en/coins/${c.id}`, 'CoinGecko API /coins/markets',
           'CoinGecko API category=solana-ecosystem',
@@ -164,6 +165,10 @@ http.createServer(async (req, res) => {
                  score: s.total, grade: s.grade, verdict: s.verdict, confidence: s.confidence,
                  topFlag: s.flags.find(f => f[0] !== 'low')?.[1] || '—' }; })
         .sort((a, b) => b.score - a.score);
+      if (u.searchParams.get('format') === 'csv') {
+        res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment; filename="screen.csv"' });
+        return res.end(csvScreen(rows));
+      }
       return send(res, 200, { live, note, rows });
     }
     if (u.pathname === '/api/trending') { // agent discovery: what the market is watching
@@ -184,6 +189,18 @@ http.createServer(async (req, res) => {
       const a = coins.find(c => c.id === ids[0]), b = coins.find(c => c.id === ids[1]);
       if (!a || !b) return send(res, 404, { error: 'coin not found' });
       return send(res, 200, { live, note, ...compareCoins(a, b) });
+    }
+    if (u.pathname === '/api/newpools') { // agent scouts fresh Solana pools, traps first
+      const j = await gt('/networks/solana/new_pools?page=1');
+      const pools = (j.data || []).map(x => { const a = x.attributes || {};
+        const mint = (x.relationships?.base_token?.data?.id || '').replace(/^solana_/, '') || null;
+        const p = { name: a.name, address: a.address, mint, createdAt: a.pool_created_at,
+          priceUsd: Number(a.base_token_price_usd) || null, fdvUsd: Number(a.fdv_usd) || null,
+          reserveUsd: Number(a.reserve_in_usd) || null, volume24hUsd: Number(a.volume_usd?.h24) || null };
+        return { ...p, ...poolRisk(p) }; })
+        .sort((a, b) => b.depthScore - a.depthScore).slice(0, 15);
+      return send(res, 200, { pools, source: 'GeckoTerminal API /networks/solana/new_pools (CoinGecko onchain)',
+        note: 'New pools are the highest-risk corner of Solana. Depth-ranked; click a mint for the full onchain check.' });
     }
     if (u.pathname === '/api/wallet') {
       const a = u.searchParams.get('address') || '';

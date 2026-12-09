@@ -1,1 +1,16 @@
-{"engines":{"node":">=20"},"name":"solana-token-due-diligence-agent","private":true,"scripts":{"start":"node server.js","test":"node --test"},"type":"module","version":"0.1.0"}
+{
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "solana-token-due-diligence-agent",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test",
+    "agent": "node agent.js",
+    "mcp": "node mcp.js"
+  },
+  "type": "module",
+  "version": "0.3.0",
+  "description": "AI agent that scores any Solana token from CoinGecko + GeckoTerminal + Solana RPC, every figure traceable."
+}

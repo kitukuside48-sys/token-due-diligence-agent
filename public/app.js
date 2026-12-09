@@ -6,11 +6,28 @@ const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '
 const presets = [['solana', 'SOL'], ['bonk', 'BONK'], ['jupiter-exchange-solana', 'JUP'], ['raydium', 'RAY'], ['pyth-network', 'PYTH'], ['dogwifcoin', 'WIF']];
 $('#chips').innerHTML = presets.map(p => `<button data-id="${p[0]}">${p[1]}</button>`).join('')
   + '<button id="screen">⚖ Screen Solana majors</button><button id="trending">🔥 Trending on CoinGecko</button>'
-  + '<button id="watch">★ Watchlist</button>';
+  + '<button id="pools">🌱 New Solana pools</button><button id="watch">★ Watchlist</button>';
 document.querySelectorAll('#chips button[data-id]').forEach(b => b.onclick = () => run(b.dataset.id));
 $('#screen').onclick = screen;
 $('#trending').onclick = trending;
 $('#watch').onclick = watchlist;
+$('#pools').onclick = newpools;
+const lastScores = () => JSON.parse(localStorage.getItem('scores') || '{}');
+const deltaTag = (id, score) => { const prev = lastScores()[id];
+  return prev == null || prev === score ? '' : ` <span class="${score > prev ? 'up' : 'down'}">${score > prev ? '▲' : '▼'} ${Math.abs(Math.round((score - prev) * 10) / 10)} since last check</span>`; };
+async function newpools() {
+  $('#status').textContent = 'Agent scouting fresh Solana pools on GeckoTerminal…'; $('#results').innerHTML = '';
+  const d = await (await fetch('/api/newpools')).json().catch(() => ({}));
+  if (!d.pools?.length) { $('#status').textContent = d.error || 'New pools unavailable.'; return; }
+  $('#status').textContent = d.note;
+  $('#out').innerHTML = `<section class="card"><h3>🌱 New Solana pools — depth-ranked, traps flagged (click a mint for onchain check)</h3>
+  <table><tr><th>#</th><th>Pool</th><th>Depth</th><th>Reserve</th><th>FDV</th><th>24h vol</th><th>Top flag</th></tr>
+  ${d.pools.map((x, i) => `<tr class="${x.mint ? 'clickable' : ''}" data-mint="${esc(x.mint || '')}"><td>${i + 1}</td>
+    <td>${esc(x.name || '?')}</td><td><b>${x.depthScore}</b></td><td>${fmt(x.reserveUsd)}</td>
+    <td>${fmt(x.fdvUsd)}</td><td>${fmt(x.volume24hUsd)}</td><td class="muted">${esc(x.topFlag)}</td></tr>`).join('')}
+  </table><p class="muted">Source: ${esc(d.source)}. New pool ≠ opportunity — most die; diligence decides.</p></section>`;
+  document.querySelectorAll('tr[data-mint]').forEach(tr => { if (tr.dataset.mint) tr.onclick = () => mint(tr.dataset.mint); });
+}
 const watchIds = () => JSON.parse(localStorage.getItem('watch') || '["solana","bonk"]');
 async function trending() {
   $('#status').textContent = 'Agent scanning CoinGecko trending + global market…'; $('#results').innerHTML = '';
@@ -116,7 +133,8 @@ async function screen() {
     <td>${esc(r.name)} (${esc(r.symbol.toUpperCase())})</td><td><b>${r.score}</b></td>
     <td><span class="grade ${r.grade}" style="font-size:15px;margin:0">${r.grade}</span></td>
     <td>${fmt(r.market_cap)}</td><td>${esc(r.verdict)}</td><td class="muted">${esc(r.topFlag)}</td></tr>`).join('')}
-  </table></section>`;
+  </table><div class="actions"><button class="ghost" id="csv">Download CSV</button></div></section>`;
+  $('#csv').onclick = () => { location.href = '/api/screen?format=csv'; };
   document.querySelectorAll('tr.clickable').forEach(tr => tr.onclick = () => run(tr.dataset.id));
 }
 async function run(id, target = '#out') {
@@ -128,7 +146,7 @@ async function run(id, target = '#out') {
   const c = d.coin, s = d.score;
   $(target).innerHTML = `
   <section class="card"><div class="grid"><div><h2>${esc(c.name)} (${esc(c.symbol.toUpperCase())})</h2>
-  <div class="big">${s.total}<small class="muted">/100</small><span class="grade ${s.grade}">${s.grade}</span></div>
+  <div class="big">${s.total}<small class="muted">/100</small><span class="grade ${s.grade}">${s.grade}</span>${deltaTag(c.id, s.total)}</div>
   <p class="muted">${esc(s.verdict)} · data confidence ${s.confidence}%${d.percentile != null ? ` · better than ${d.percentile}% of Solana peers (median ${d.peerMedianScore})` : ''}</p>
   <p class="muted">Rank #${c.market_cap_rank ?? '—'} · ${fmtPrice(c.current_price)} · 24h ${c.price_change_percentage_24h?.toFixed(2) ?? '—'}%</p></div>
   <div><canvas id="spark"></canvas><p class="muted">7-day price (CoinGecko sparkline)</p></div>
@@ -169,6 +187,7 @@ async function run(id, target = '#out') {
     localStorage.setItem('watch', JSON.stringify(w.slice(0, 20)));
     $('#star').textContent = w.includes(c.id) ? '★ Watching' : '☆ Add to watchlist'; };
   const vs = $('#vs'); if (vs) vs.onclick = () => compare(c.id, 'solana');
+  const sc = lastScores(); sc[c.id] = s.total; localStorage.setItem('scores', JSON.stringify(sc));
   history.replaceState(null, '', '#' + c.id);
   draw(c.sparkline_in_7d?.price || []);
 }
@@ -184,4 +203,7 @@ function draw(p) {
   x.fillStyle = '#9fb0d8'; x.font = '22px system-ui';
   x.fillText(fmtPrice(mx), 6, 24); x.fillText(fmtPrice(mn), 6, cv.height - 8);
 }
-run(location.hash.slice(1).replace(/[^a-z0-9-]/gi, '') || 'solana');
+const h = location.hash.slice(1);
+if (h === 'pools') newpools(); else if (h === 'screen') screen();
+else if (h === 'trending') trending(); else if (h === 'watch') watchlist();
+else run(h.replace(/[^a-z0-9-]/gi, '') || 'solana');

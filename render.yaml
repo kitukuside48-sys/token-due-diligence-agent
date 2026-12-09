@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: solana-token-due-diligence-agent
+    runtime: node
+    buildCommand: "true"
+    startCommand: node server.js
+    envVars:
+      - key: COINGECKO_API_KEY
+        sync: false
+      - key: COINGECKO_KEY_TYPE
+        value: pro

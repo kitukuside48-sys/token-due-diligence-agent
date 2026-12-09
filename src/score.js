@@ -55,6 +55,10 @@ export function scoreCoin(c) {
   if ((c.ath_change_percentage ?? -100) > -5 && (ch30 ?? 0) > 50) flags.push(['medium', 'Within 5% of all-time high after a >50% 30d run — euphoria zone.']);
   if ((c.ath_change_percentage ?? 0) < -90) flags.push(['medium', `Down ${Math.abs(c.ath_change_percentage).toFixed(0)}% from ATH — check whether the project is still alive.`]);
   if (c.market_cap && c.market_cap < 1e6) flags.push(['high', 'Market cap under $1M — manipulation and delisting risk.']);
+  if (c.atl_change_percentage != null && c.atl_change_percentage < 30)
+    flags.push(['medium', `Only ${c.atl_change_percentage.toFixed(0)}% above all-time low — market has nearly written it off.`]);
+  if (c.high_24h && c.low_24h && c.low_24h > 0 && (c.high_24h / c.low_24h - 1) > 0.4)
+    flags.push(['medium', `24h range spans ${((c.high_24h / c.low_24h - 1) * 100).toFixed(0)}% low-to-high — intraday air pockets.`]);
   if (!flags.length) flags.push(['low', 'No structural red flags in market data. Holder/security checks still required.']);
   const t = Math.round(total * 10) / 10;
   return { total: t, grade: grade(t), verdict: verdict(t), confidence: Math.round(known / 7 * 100),
@@ -75,8 +79,52 @@ export function onchainFlags({ mintInfo, dex } = {}) {
     if (dex.reserveUsd < 50_000) flags.push(['high', `DEX reserve only $${Math.round(dex.reserveUsd).toLocaleString()} — a small sell can crash the price.`]);
     else if (dex.reserveUsd < 250_000) flags.push(['medium', `DEX reserve $${Math.round(dex.reserveUsd).toLocaleString()} — shallow exit liquidity.`]);
     else flags.push(['low', `DEX reserve $${Math.round(dex.reserveUsd).toLocaleString()} across ${dex.poolCount ?? '—'} top pools.`]);
+    // Reserve depth vs valuation: how much of the FDV could actually exit?
+    if (dex.fdvUsd > 0) {
+      const depth = dex.reserveUsd / dex.fdvUsd * 100;
+      if (depth < 0.5) flags.push(['high', `DEX reserve is only ${depth.toFixed(2)}% of FDV — valuation rests on a puddle.`]);
+      else if (depth < 2) flags.push(['medium', `DEX reserve is ${depth.toFixed(2)}% of FDV — thin depth behind the valuation.`]);
+    }
+    if (dex.volume24hUsd != null && dex.reserveUsd > 0 && dex.volume24hUsd > dex.reserveUsd * 5)
+      flags.push(['medium', `DEX 24h volume is ${(dex.volume24hUsd / dex.reserveUsd).toFixed(1)}× reserve — churn, not depth.`]);
   }
   return flags;
+}
+// Price sanity: GeckoTerminal DEX price vs CoinGecko market price. A wide
+// gap means stale/manipulated pools or a broken listing — do not trade blind.
+export function priceGapFlag(cgPrice, dex) {
+  if (!cgPrice || !dex?.priceUsd) return null;
+  const gap = (dex.priceUsd / cgPrice - 1) * 100;
+  if (Math.abs(gap) > 10) return ['high', `DEX price deviates ${gap >= 0 ? '+' : ''}${gap.toFixed(1)}% from CoinGecko market price — pool may be stale or manipulated.`];
+  if (Math.abs(gap) > 3) return ['medium', `DEX price deviates ${gap >= 0 ? '+' : ''}${gap.toFixed(1)}% from CoinGecko market price.`];
+  return ['low', `DEX price within ${Math.abs(gap).toFixed(2)}% of CoinGecko market price — venues agree.`];
+}
+// New-pool scout scoring (GeckoTerminal /networks/solana/new_pools):
+// most new pools die; rank by reserve depth and flag the obvious traps.
+export function poolRisk(p) {
+  const flags = [];
+  if (p.reserveUsd == null || p.reserveUsd < 5_000) flags.push(['high', `Reserve $${Math.round(p.reserveUsd || 0).toLocaleString()} — a single sell can zero it.`]);
+  else if (p.reserveUsd < 25_000) flags.push(['medium', `Reserve $${Math.round(p.reserveUsd).toLocaleString()} — very shallow.`]);
+  if (p.fdvUsd > 0 && p.reserveUsd != null && p.reserveUsd / p.fdvUsd < 0.01)
+    flags.push(['high', `FDV $${Math.round(p.fdvUsd).toLocaleString()} on $${Math.round(p.reserveUsd).toLocaleString()} reserve — valuation is fiction.`]);
+  if (p.volume24hUsd != null && p.reserveUsd > 0 && p.volume24hUsd > p.reserveUsd * 10)
+    flags.push(['medium', 'Volume >10× reserve in first day — wash/bot churn suspicion.']);
+  if (!flags.length) flags.push(['low', 'Reserve and FDV look proportionate for a new pool — still check mint authority.']);
+  const depthScore = p.reserveUsd ? Math.round(logScale(p.reserveUsd, 3, 6)) : 0;
+  return { depthScore, flags, topFlag: flags.find(f => f[0] !== 'low')?.[1] || '—' };
+}
+// Watch monitoring: what changed since the agent last scored this token?
+export function scoreDiff(prev, curr) {
+  if (!prev || prev.score == null) return null;
+  const delta = Math.round((curr.score - prev.score) * 10) / 10;
+  const newFlags = (curr.flags || []).filter(f => !(prev.flags || []).includes(f));
+  return { delta, from: prev.score, to: curr.score, newFlags,
+           alert: Math.abs(delta) >= 5 || newFlags.length > 0 };
+}
+export function csvScreen(rows) {
+  const cell = v => `"${String(v ?? '').replaceAll('"', '""')}"`;
+  return ['rank,id,name,symbol,score,grade,market_cap_usd,top_flag',
+    ...rows.map((r, i) => [i + 1, r.id, r.name, r.symbol, r.score, r.grade, r.market_cap ?? '', r.topFlag].map(cell).join(','))].join('\n') + '\n';
 }
 
 export function median(a) { const s = [...a].sort((x, y) => x - y); return s.length ? s[Math.floor(s.length / 2)] : null; }

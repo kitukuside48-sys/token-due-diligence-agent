@@ -23,3 +23,6 @@ button{transition:transform .08s,filter .15s}button:hover{filter:brightness(1.12
 .big{background:linear-gradient(90deg,#c9a7ff,#14f195);-webkit-background-clip:text;background-clip:text;color:transparent}
 .big .grade{-webkit-text-fill-color:initial}
 @media(max-width:640px){h1{font-size:23px}.big{font-size:40px}header,.search,.chips,main,footer{padding-left:4vw;padding-right:4vw}}
+
+.up{color:#14f195;font-size:15px}.down{color:#ff5c7a;font-size:15px}
+@media print{header .search,.chips,#wallet,.actions{display:none}body{background:#fff;color:#111}}
