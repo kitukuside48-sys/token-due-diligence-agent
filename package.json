@@ -1,0 +1,1 @@
+{"engines":{"node":">=20"},"name":"solana-token-due-diligence-agent","private":true,"scripts":{"start":"node server.js","test":"node --test"},"type":"module","version":"0.1.0"}
