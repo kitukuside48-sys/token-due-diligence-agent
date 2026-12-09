@@ -3,7 +3,7 @@
 // GeckoTerminal onchain API (CoinGecko's DEX data), Solana mainnet RPC.
 // The API key is read server-side only and never sent to the browser.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
-import { scoreCoin, memo, onchainFlags, percentile, median } from './src/score.js';
+import { scoreCoin, memo, onchainFlags, percentile, median, sparkStats, holderFlags, compareCoins, markdownReport } from './src/score.js';
 
 // --- .env loader (no dependency): real env vars win over .env values ---
 try {
@@ -73,6 +73,27 @@ async function dexInfo(address) {
              coingeckoId: a.coingecko_coin_id || null, name: a.name, symbol: a.symbol };
   } catch { return null; }
 }
+// Holder concentration: largest token accounts vs total supply (RPC).
+const holderCache = new Map();
+async function holders(address) {
+  const hit = holderCache.get(address);
+  if (hit && Date.now() - hit.t < 600_000) return hit.v;
+  try {
+    // Public RPC rate-limits getTokenLargestAccounts (429): retry with backoff.
+    let largest = null;
+    for (let i = 0; i < 3 && !largest; i++) {
+      try { largest = await rpc('getTokenLargestAccounts', [address]); }
+      catch { await new Promise(r => setTimeout(r, 2000 * (i + 1))); }
+    }
+    if (!largest) return hit?.v ?? null;
+    const supply = await rpc('getTokenSupply', [address]);
+    const total = Number(supply.value.amount); if (!total) return null;
+    const amounts = largest.value.map(v => Number(v.amount)).sort((a, b) => b - a);
+    const pct = n => amounts.slice(0, n).reduce((a, b) => a + b, 0) / total * 100;
+    const v = { top1Pct: pct(1), top10Pct: pct(10), accountsSeen: amounts.length };
+    holderCache.set(address, { t: Date.now(), v }); return v;
+  } catch { return null; }
+}
 async function solanaMintOf(coinId) {
   try {
     const j = await getJSON(BASE + `/coins/${coinId}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`,
@@ -91,12 +112,12 @@ http.createServer(async (req, res) => {
       const q = (u.searchParams.get('q') || '').trim();
       if (!q) return send(res, 400, { error: 'empty query' });
       if (MINT_RE.test(q)) {
-        const [mintInfo, dex, coin] = await Promise.all([
-          mintAccount(q), dexInfo(q),
+        const [mintInfo, dex, hold, coin] = await Promise.all([
+          mintAccount(q), dexInfo(q), holders(q),
           cg(`/coins/solana/contract/${q}`).catch(() => null)]);
         const id = coin?.id || dex?.coingeckoId || null;
-        const flags = onchainFlags({ mintInfo, dex });
-        return send(res, 200, { kind: 'mint', address: q, mintInfo, dex, flags,
+        const flags = [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold)];
+        return send(res, 200, { kind: 'mint', address: q, mintInfo, dex, holders: hold, flags,
           coingecko: id ? { id, name: coin?.name || dex?.name, symbol: coin?.symbol || dex?.symbol } : null,
           note: id ? 'Matched on CoinGecko; full diligence below.'
                    : 'Not listed on CoinGecko — treat as high risk; onchain data only.' });
@@ -118,17 +139,20 @@ http.createServer(async (req, res) => {
       // Onchain layer when the coin has a Solana mint (skip for native SOL).
       let onchain = null;
       if (mint) {
-        const [mintInfo, dex] = await Promise.all([mintAccount(mint), dexInfo(mint)]);
-        onchain = { mint, mintInfo, dex, flags: onchainFlags({ mintInfo, dex }) };
+        const [mintInfo, dex, hold] = await Promise.all([mintAccount(mint), dexInfo(mint), holders(mint)]);
+        onchain = { mint, mintInfo, dex, holders: hold,
+          flags: [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold)] };
       }
-      return send(res, 200, { live, note, coin: c, score: s, percentile: pct,
+      const sources = [`https://www.coingecko.com/en/coins/${c.id}`, 'CoinGecko API /coins/markets',
+          'CoinGecko API category=solana-ecosystem',
+          ...(onchain ? ['GeckoTerminal API /networks/solana/tokens/{mint}', 'Solana RPC getAccountInfo (mint account)', 'Solana RPC getTokenLargestAccounts + getTokenSupply'] : [])];
+      return send(res, 200, { live, note, coin: c, score: s, percentile: pct, stats: sparkStats(c.sparkline_in_7d?.price),
+        markdown: markdownReport(c, s, { percentile: pct, peerMedianScore: median(peerScores),
+          onchainFlags: onchain?.flags, holders: onchain?.holders, sources }),
         peerMedianScore: median(peerScores), onchain,
         memo: memo(c, s, peersRaw, { percentile: pct, onchainFlags: onchain?.flags }),
         peers: peersRaw.slice(0, 8).map(p => ({ id: p.id, name: p.name, symbol: p.symbol, market_cap: p.market_cap,
-          score: scoreCoin(p).total, vol_ratio: p.market_cap ? p.total_volume / p.market_cap : null })),
-        sources: [`https://www.coingecko.com/en/coins/${c.id}`, 'CoinGecko API /coins/markets',
-          'CoinGecko API category=solana-ecosystem',
-          ...(onchain ? ['GeckoTerminal API /networks/solana/tokens/{mint}', 'Solana RPC getAccountInfo (mint account)'] : [])] });
+          score: scoreCoin(p).total, vol_ratio: p.market_cap ? p.total_volume / p.market_cap : null })), sources });
     }
     if (u.pathname === '/api/screen') { // agent screens many tokens at once, ranked
       const ids = (u.searchParams.get('ids') ||
@@ -141,6 +165,25 @@ http.createServer(async (req, res) => {
                  topFlag: s.flags.find(f => f[0] !== 'low')?.[1] || '—' }; })
         .sort((a, b) => b.score - a.score);
       return send(res, 200, { live, note, rows });
+    }
+    if (u.pathname === '/api/trending') { // agent discovery: what the market is watching
+      const [t, g] = await Promise.all([cg('/search/trending').catch(() => null),
+        cg('/global').catch(() => null)]);
+      const coins = (t?.coins || []).map(x => x.item).filter(Boolean)
+        .map(c => ({ id: c.id, name: c.name, symbol: c.symbol, rank: c.market_cap_rank }));
+      const mcapChange = g?.data?.market_cap_change_percentage_24h_usd ?? null;
+      return send(res, 200, { coins, global: g ? { totalMarketCapUsd: g.data.total_market_cap?.usd ?? null,
+        btcDominancePct: g.data.market_cap_percentage?.btc ?? null, mcapChange24hPct: mcapChange } : null,
+        source: 'CoinGecko API /search/trending + /global' });
+    }
+    if (u.pathname === '/api/compare') {
+      const ids = (u.searchParams.get('ids') || 'solana,bonk').split(',')
+        .map(x => x.replace(/[^a-z0-9-]/gi, '')).filter(Boolean).slice(0, 2);
+      if (ids.length < 2) return send(res, 400, { error: 'need two ids' });
+      const { coins, live, note } = await markets(ids.join(','));
+      const a = coins.find(c => c.id === ids[0]), b = coins.find(c => c.id === ids[1]);
+      if (!a || !b) return send(res, 404, { error: 'coin not found' });
+      return send(res, 200, { live, note, ...compareCoins(a, b) });
     }
     if (u.pathname === '/api/wallet') {
       const a = u.searchParams.get('address') || '';
