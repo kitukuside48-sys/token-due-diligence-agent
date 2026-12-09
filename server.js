@@ -4,6 +4,10 @@
 // The API key is read server-side only and never sent to the browser.
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
 import { scoreCoin, memo, onchainFlags, percentile, median, sparkStats, holderFlags, compareCoins, markdownReport, priceGapFlag, poolRisk, csvScreen } from './src/score.js';
+import { buildEvidencePacket, deterministicBrief, verifyGroundedBrief } from './src/evidence.js';
+import { CoinGeckoClient } from './src/coingecko.js';
+import { auditMint } from './src/solana-audit.js';
+import { WsMultiplexer } from './src/ws-multiplexer.js';
 
 // --- .env loader (no dependency): real env vars win over .env values ---
 try {
@@ -16,7 +20,6 @@ try {
 const PORT = process.env.PORT || 8787;
 const KEY = (process.env.COINGECKO_API_KEY || '').trim();
 const TYPE = (process.env.COINGECKO_KEY_TYPE || 'pro').toLowerCase();
-const BASE = KEY && TYPE === 'pro' ? 'https://pro-api.coingecko.com/api/v3' : 'https://api.coingecko.com/api/v3';
 const GT = 'https://api.geckoterminal.com/api/v2';
 const RPC = process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com';
 const MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -37,7 +40,9 @@ async function getJSON(url, headers = {}, ttl = 60_000) {
   if (hit) return hit.v; // stale beats broken
   throw lastErr;
 }
-const cg = p => getJSON(BASE + p, KEY ? { [TYPE === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key']: KEY } : {});
+const client = new CoinGeckoClient({ apiKey: KEY, keyType: TYPE });
+const mux = new WsMultiplexer({ apiKey: KEY, keyType: TYPE });
+const cg = async (p, ttl = 60_000) => (await client.get(p, {}, ttl)).data;
 const gt = p => getJSON(GT + p, { accept: 'application/json' }, 120_000);
 
 const demo = JSON.parse(fs.readFileSync('data/demo-snapshot.json', 'utf8'));
@@ -54,13 +59,14 @@ async function rpc(method, params) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }), signal: AbortSignal.timeout(10_000) });
   const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
-// Mint account parsed info: mint/freeze authority, decimals, supply.
+// Mint authority audit (SPL + Token-2022 extensions) via src/solana-audit.js.
 async function mintAccount(address) {
-  const info = await rpc('getAccountInfo', [address, { encoding: 'jsonParsed' }]).catch(() => null);
-  const parsed = info?.value?.data?.parsed?.info;
-  if (!parsed) return null;
-  return { mintAuthority: parsed.mintAuthority ?? null, freezeAuthority: parsed.freezeAuthority ?? null,
-           decimals: parsed.decimals, supply: parsed.supply, owner: info.value.owner };
+  const audit = await auditMint(address, rpc);
+  if (!audit) return null;
+  return { mintAuthority: audit.mint_authority, freezeAuthority: audit.freeze_authority,
+           decimals: audit.decimals, supply: audit.supply, owner: audit.source.raw_excerpt.owner,
+           tokenProgram: audit.token_program, transferFeeBps: audit.transfer_fee_bps,
+           authorityAudit: audit };
 }
 // GeckoTerminal DEX picture for a mint: reserve depth, pool count, FDV.
 async function dexInfo(address) {
@@ -96,8 +102,7 @@ async function holders(address) {
 }
 async function solanaMintOf(coinId) {
   try {
-    const j = await getJSON(BASE + `/coins/${coinId}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`,
-      KEY ? { [TYPE === 'pro' ? 'x-cg-pro-api-key' : 'x-cg-demo-api-key']: KEY } : {}, 600_000);
+    const j = await cg(`/coins/${coinId}?localization=false&tickers=false&market_data=false&community_data=false&developer_data=false`, 600_000);
     return j.platforms?.solana || null;
   } catch { return null; }
 }
@@ -107,7 +112,7 @@ http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x');
   try {
     if (u.pathname === '/api/health')
-      return send(res, 200, { ok: true, version: '0.3.0', coingeckoKey: KEY ? TYPE : 'keyless', rpc: RPC, endpoints: ['/api/diligence','/api/screen','/api/search','/api/compare','/api/trending','/api/newpools','/api/wallet'] });
+      return send(res, 200, { ok: true, version: '0.4.0', coingeckoKey: KEY ? TYPE : 'keyless', rpc: RPC, stream: mux.status(), endpoints: ['/api/diligence','/api/screen','/api/search','/api/compare','/api/trending','/api/newpools','/api/wallet','/api/liquidity','/api/stream','/api/stream/status'] });
     if (u.pathname === '/api/search') {
       const q = (u.searchParams.get('q') || '').trim();
       if (!q) return send(res, 400, { error: 'empty query' });
@@ -118,7 +123,10 @@ http.createServer(async (req, res) => {
         const id = coin?.id || dex?.coingeckoId || null;
         const gap = priceGapFlag(coin?.market_data?.current_price?.usd, dex);
         const flags = [...onchainFlags({ mintInfo, dex }), ...holderFlags(hold), ...(gap ? [gap] : [])];
+        const evidence = buildEvidencePacket({ onchain: { mint: q, mintInfo, dex, holders: hold } });
+        const briefCheck = verifyGroundedBrief(deterministicBrief(evidence), evidence);
         return send(res, 200, { kind: 'mint', address: q, mintInfo, dex, holders: hold, flags,
+          evidence, brief: briefCheck.final_brief, briefVerified: briefCheck.ok,
           coingecko: id ? { id, name: coin?.name || dex?.name, symbol: coin?.symbol || dex?.symbol } : null,
           note: id ? 'Matched on CoinGecko; full diligence below.'
                    : 'Not listed on CoinGecko — treat as high risk; onchain data only.' });
@@ -147,7 +155,11 @@ http.createServer(async (req, res) => {
       const sources = [`https://www.coingecko.com/en/coins/${c.id}`, 'CoinGecko API /coins/markets',
           'CoinGecko API category=solana-ecosystem',
           ...(onchain ? ['GeckoTerminal API /networks/solana/tokens/{mint}', 'Solana RPC getAccountInfo (mint account)', 'Solana RPC getTokenLargestAccounts + getTokenSupply'] : [])];
+      const evidence = buildEvidencePacket({ coin: c, score: s, onchain,
+        mode: live ? 'LIVE' : 'ARCHIVED_REPLAY' });
+      const briefCheck = verifyGroundedBrief(deterministicBrief(evidence), evidence);
       return send(res, 200, { live, note, coin: c, score: s, percentile: pct, stats: sparkStats(c.sparkline_in_7d?.price),
+        evidence, brief: briefCheck.final_brief, briefVerified: briefCheck.ok,
         markdown: markdownReport(c, s, { percentile: pct, peerMedianScore: median(peerScores),
           onchainFlags: onchain?.flags, holders: onchain?.holders, sources }),
         peerMedianScore: median(peerScores), onchain,
@@ -201,6 +213,26 @@ http.createServer(async (req, res) => {
         .sort((a, b) => b.depthScore - a.depthScore).slice(0, 15);
       return send(res, 200, { pools, source: 'GeckoTerminal API /networks/solana/new_pools (CoinGecko onchain)',
         note: 'New pools are the highest-risk corner of Solana. Depth-ranked; click a mint for the full onchain check.' });
+    }
+    if (u.pathname === '/api/liquidity') { // DEX-routed liquidity audit (Analyst)
+      const pool = u.searchParams.get('pool') || '';
+      if (!MINT_RE.test(pool)) return send(res, 400, { error: 'invalid pool address' });
+      const audit = await client.auditPoolLiquidity(pool, u.searchParams.get('dex') || '');
+      const evidence = buildEvidencePacket({ liquidity: audit });
+      return send(res, 200, { ...audit, evidence });
+    }
+    if (u.pathname === '/api/stream/status') return send(res, 200, mux.status());
+    if (u.pathname === '/api/stream') { // SSE fan-out of the single upstream WS
+      const pool = u.searchParams.get('pool') || '';
+      if (!MINT_RE.test(pool)) return send(res, 400, { error: 'invalid pool address' });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache',
+        connection: 'keep-alive' });
+      const emit = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      emit('status', { pool, ...mux.status() });
+      const unwatch = mux.watchPool(pool, e => emit(e.channel, e));
+      const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 15_000);
+      req.on('close', () => { clearInterval(heartbeat); unwatch(); });
+      return;
     }
     if (u.pathname === '/api/wallet') {
       const a = u.searchParams.get('address') || '';
