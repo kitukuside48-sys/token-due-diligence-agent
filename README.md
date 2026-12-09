@@ -26,7 +26,7 @@ Built new for the Superteam × CoinGecko **Long Tail** hackathon
 ```bash
 cp .env.example .env   # optional: add CoinGecko key (server loads .env itself)
 npm start              # http://localhost:8787
-npm test               # 7 unit tests, no network
+npm test               # 11 unit tests, no network
 ```
 
 Zero dependencies, Node ≥ 20. Works **keyless** on the CoinGecko public API
@@ -50,8 +50,23 @@ the UI always says which. Deep links work: `/#bonk` opens BONK's report.
    percentile and peer-median liquidity.
 5. **Screen mode** — score a basket in one call, ranked, with each
    token's top flag (`GET /api/screen`, "Screen Solana majors" button).
-6. **Export** — copy the memo, or download the full JSON report with
-   sources for audit.
+6. **Holder concentration** — largest / top-10 token accounts as % of
+   supply via RPC `getTokenLargestAccounts` + `getTokenSupply`, flagged
+   at 10/25% (top-1) and 40/60% (top-10). Public RPC rate-limits this
+   call, so it retries with backoff, caches 10 min, and degrades to
+   "unknown" instead of failing the report; set `SOLANA_RPC_URL` to a
+   private endpoint for reliable holder data.
+7. **Discovery** — CoinGecko trending searches + global market context
+   (`/api/trending`); trending is attention, not quality, so every row
+   is one click from a full diligence report.
+8. **Head-to-head** — compare any token against SOL (or any pair via
+   `/api/compare?ids=a,b`): winner per dimension, margin, both flag sets.
+9. **Watchlist** — star tokens (localStorage), re-screen the whole list
+   ranked in one call.
+10. **7d behaviour stats** — change, % of up-hours, best/worst hour,
+    range, from the CoinGecko sparkline.
+11. **Export** — copy the memo, download the full JSON report, or a
+    Markdown report with breakdown table, flags and sources for audit.
 
 ## How CoinGecko API is used
 
@@ -65,6 +80,8 @@ the UI always says which. Deep links work: `/#bonk` opens BONK's report.
   CoinGecko listing; unlisted mints are flagged high-risk.
 - `GET /coins/{id}` — `platforms.solana` mint address, to attach the
   onchain check to a named coin.
+- `GET /search/trending` + `GET /global` — discovery list and global
+  market-cap / BTC-dominance context.
 - GeckoTerminal (CoinGecko's onchain API)
   `GET /networks/solana/tokens/{mint}` — DEX reserve, pool count, FDV,
   24h DEX volume, CoinGecko id cross-match.
@@ -109,10 +126,12 @@ Missing inputs score neutral (50) and lower the reported
 | `GET /api/diligence?id=bonk` | coin, score breakdown, flags, onchain check, peer percentile, memo, sources |
 | `GET /api/screen?ids=solana,bonk,…` | ranked basket screen with top flag per token |
 | `GET /api/search?q=bonk` or `?q=<mint>` | listing matches, or mint onchain report |
+| `GET /api/compare?ids=bonk,solana` | head-to-head winner per dimension |
+| `GET /api/trending` | CoinGecko trending + global market context |
 | `GET /api/wallet?address=…` | read-only SOL balance |
 | `GET /api/health` | key type configured (never the key) |
 
 ## Roadmap
 
-Holder-concentration via Analyst onchain endpoints, Telegram alerts on
-authority/liquidity changes, watchlist re-scoring on a schedule.
+Telegram alerts on authority/liquidity changes, scheduled watchlist
+re-scoring with score-delta history, LP-lock checks.
