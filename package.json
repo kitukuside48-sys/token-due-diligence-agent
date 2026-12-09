@@ -11,6 +11,6 @@
     "mcp": "node mcp.js"
   },
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "AI agent that scores any Solana token from CoinGecko + GeckoTerminal + Solana RPC, every figure traceable."
 }
