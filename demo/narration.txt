@@ -1,0 +1,13 @@
+Screening a Solana token is usually vibes: a ticker, a chart, and untraced numbers. This agent does due diligence with receipts. Every figure links back to CoinGecko, GeckoTerminal, or Solana RPC data.
+
+Give it a ticker. Bonk scores sixty four point three out of one hundred, grade C, with one hundred percent data confidence, benchmarked against the whole Solana ecosystem category on CoinGecko.
+
+Seven weighted components show the figure behind every point. Then the onchain layer: mint and freeze authority renounced, one point three million dollars of DEX reserve, but that is only zero point seven nine percent of fully diluted value, so it is flagged. DEX price is within zero point two percent of CoinGecko, so the venues agree.
+
+Screen mode ranks a whole basket at once, with the top red flag on every row. Trending, watchlists with score deltas, head to head comparisons, and JSON, Markdown and CSV exports are built in.
+
+The new pool scout watches fresh Solana pools on GeckoTerminal, ranks them by reserve depth, and flags the traps: reserves under five thousand dollars, fictional valuations, and wash churn. One click runs the full mint check.
+
+It also runs headless. The CLI watch mode re-scores tokens on an interval and alerts only when a score moves five points or a new red flag appears. And an MCP server exposes the same tools to other AI agents.
+
+Zero dependencies, works keyless, and always labels live data versus snapshot. Traceable numbers, transparent scoring, real Solana checks. That is due diligence you can audit.
